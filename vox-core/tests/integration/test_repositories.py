@@ -96,7 +96,7 @@ async def test_add_and_get_task_with_attempts(async_session: AsyncSession):
 
     # 5. cria uma attempt
     worker_id = uuid4()
-    retrieved_task.create_attempt(worker_id)
+    retrieved_task.create_attempt(worker_id, attempt_id=1)
 
     assert retrieved_task.id == 1
     assert len(retrieved_task.attempts) == 1

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID
 from typing import Any
 
@@ -43,7 +43,7 @@ class TaskAttempt:
             raise ValueError(
                 "Tentativa de acessar o id de uma tentativa não persistida."
             )
-        return self.id
+        return self._id
 
 
 @dataclass(slots=True)
@@ -83,21 +83,26 @@ class Task:
             raise ValueError("Tentativa de acessar o id de uma Task não persistida.")
         return self._batch_id
 
-    def create_attempt(self, worker_id: UUID) -> TaskAttempt:
-        if self.id != None:
+    def create_attempt(
+        self,
+        worker_id: UUID,
+        attempt_id: int,
+    ) -> TaskAttempt:
+        """Create an attempt using an ID allocated by the application."""
+        if self._id is None:
+            raise ValueError("A task precisa estar persistida antes de criar tentativas.")
+        if attempt_id < 1:
+            raise ValueError("O ID da tentativa deve ser positivo.")
 
-            attempt = TaskAttempt(
-                _id=len(self.attempts),
-                task_id=self.id,
-                worker_id=worker_id,
-                status=TaskAttemptStatus.PENDING,
-            )
-
-            self.attempts.append(attempt)
-
-            return attempt
-
-        raise  # TODO execções
+        attempt = TaskAttempt(
+            _id=attempt_id,
+            task_id=self.id,
+            worker_id=worker_id,
+            status=TaskAttemptStatus.PENDING,
+            started_at=datetime.now(timezone.utc),
+        )
+        self.attempts.append(attempt)
+        return attempt
 
     def is_finished(self):
 
