@@ -205,6 +205,32 @@ async def test_verify_worker_includes_workers_at_capacity(
 
 
 @pytest.mark.asyncio
+async def test_acquire_worker_reserves_capacity_and_release_wakes_waiter(
+    sample_worker: Worker,
+) -> None:
+    sample_worker.simultaneous_capacity = 2
+    balancer = RoundRobinLoadBalancer()
+    await balancer.register(sample_worker)
+
+    assert await balancer.acquire_worker("en") is sample_worker
+    assert sample_worker.current_workload == 1
+    pending = asyncio.create_task(balancer.acquire_worker("en"))
+    assert await asyncio.wait_for(pending, timeout=0.2) is sample_worker
+    assert sample_worker.current_workload == 2
+    assert sample_worker.id in balancer.full_worker_id_set
+
+    waiting = asyncio.create_task(balancer.acquire_worker("en"))
+    await asyncio.sleep(0)
+    await balancer.release_worker(sample_worker.id)
+
+    assert await asyncio.wait_for(waiting, timeout=0.2) is sample_worker
+    assert sample_worker.current_workload == 2
+    await balancer.release_worker(sample_worker.id)
+    await balancer.release_worker(sample_worker.id)
+    assert sample_worker.current_workload == 0
+
+
+@pytest.mark.asyncio
 async def test_concurrent_coroutine_operations_preserve_registry_and_queues() -> None:
     balancer = RoundRobinLoadBalancer()
     workers = [

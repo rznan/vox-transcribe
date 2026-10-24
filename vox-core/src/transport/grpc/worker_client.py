@@ -16,6 +16,7 @@ from src.transport.grpc.generated import (
 from src.transport.grpc.generated import (
     core_worker_internal_communication_pb2_grpc as cw_pb2_grpc,
 )
+from src.domain.interfaces.transport import WorkerClient
 
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Tamanho máximo de cada bloco de áudio enviado pelo stream: 1 MiB.
 CHUNK_SIZE = 1024 * 1024
 
+#TODO: mover ao .env
 # Timeout das chamadas gRPC, em segundos.
 PROCESSING_REQUEST_TIMEOUT = 5.0
 TASK_EXECUTION_TIMEOUT = 1800.0
@@ -37,7 +39,7 @@ STATUS_PROTO_TO_DOMAIN_ATTEMPT = {
 }
 
 
-class GrpcWorkerClient:
+class GrpcWorkerClient(WorkerClient):
     """Cliente gRPC do Master para comunicação com os Workers."""
 
     @staticmethod

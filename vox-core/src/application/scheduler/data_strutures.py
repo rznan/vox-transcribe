@@ -98,6 +98,18 @@ class BatchCircularList:
             self.queue.rotate(-1)
             return tq
 
+    async def get_next_task(self) -> Task:
+        """Return the next queued task, removing batches that are exhausted."""
+        while True:
+            task_queue = await self.getNext()
+            try:
+                return task_queue.dequeue()
+            except QueueEmptyError:
+                try:
+                    self.remove(task_queue.batch.id)
+                except BatchNotFoundError:
+                    pass
+
     def remove(self, batch_id: int) -> TaskQueue:
         if batch_id in self._queued_batch_ids:
             self._queued_batch_ids.remove(batch_id)

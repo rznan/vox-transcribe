@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -6,8 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from src.application.scheduler.data_strutures import BatchNotFoundError
 from src.application.services import TaskServiceImpl, WorkerServiceImpl
+from src.application.scheduler.task_scheduler import TaskPersistenceEvent
 from src.domain.entities import Batch, Task, Worker
 from src.domain.interfaces.services import TaskService, WorkerService
 from src.domain.value_objects.enums import TaskStatus, WorkerRuntime, WorkerStatus
@@ -78,10 +79,27 @@ def make_worker(worker_id=None) -> Worker:
     )
 
 
-@pytest.mark.asyncio
-async def test_create_batch_persists_caches_and_schedules_batch():
-    factory = FakeRepositoryFactory()
+def make_scheduler():
     scheduler = Mock()
+    scheduler.persistence_queue = asyncio.Queue()
+    scheduler.max_attempts = 3
+    scheduler.start = AsyncMock()
+    scheduler.stop = AsyncMock()
+    scheduler.register_batch = AsyncMock()
+    scheduler.register_task = AsyncMock()
+    scheduler.notify_task_changed = AsyncMock()
+    scheduler.get_task = AsyncMock(return_value=None)
+    scheduler.get_batch = AsyncMock(return_value=None)
+    scheduler.list_batches = AsyncMock(return_value=[])
+    scheduler.cancel_batch = AsyncMock(return_value=None)
+    scheduler.remove_batch = AsyncMock(return_value=None)
+    return scheduler
+
+
+@pytest.mark.asyncio
+async def test_create_batch_persists_then_registers_with_scheduler():
+    factory = FakeRepositoryFactory()
+    scheduler = make_scheduler()
     batch = make_batch(batch_id=None, tasks=[make_task(task_id=None)])
     created = make_batch(batch_id=7, tasks=batch.tasks)
     factory.batches.add.return_value = created
@@ -93,14 +111,13 @@ async def test_create_batch_persists_caches_and_schedules_batch():
     assert result is created
     assert result.tasks[0].status is TaskStatus.SUBMITTED
     factory.batches.add.assert_awaited_once_with(batch)
-    scheduler.append.assert_called_once_with(created)
-    assert await service.get_batch(7) is created
+    scheduler.register_batch.assert_awaited_once_with(created)
 
 
 @pytest.mark.asyncio
 async def test_create_batch_rejects_empty_or_terminal_tasks():
     factory = FakeRepositoryFactory()
-    service = TaskServiceImpl(factory)
+    service = TaskServiceImpl(factory, make_scheduler())
 
     with pytest.raises(ValueError, match="ao menos uma tarefa"):
         await service.create_batch(make_batch(tasks=[]))
@@ -116,19 +133,24 @@ async def test_create_batch_rejects_empty_or_terminal_tasks():
 @pytest.mark.asyncio
 async def test_get_task_uses_repository_then_cache():
     factory = FakeRepositoryFactory()
+    scheduler = make_scheduler()
     task = make_task()
     factory.tasks.get_by_id.return_value = task
-    service = TaskServiceImpl(factory)
+    scheduler.register_task.side_effect = lambda value: setattr(
+        scheduler.get_task, "return_value", value
+    )
+    service = TaskServiceImpl(factory, scheduler)
 
     assert await service.get_task(task.id) is task
     assert await service.get_task(task.id) is task
     factory.tasks.get_by_id.assert_awaited_once_with(task.id)
+    scheduler.register_task.assert_awaited_once_with(task)
 
 
 @pytest.mark.asyncio
 async def test_get_batch_returns_none_when_missing():
     factory = FakeRepositoryFactory()
-    service = TaskServiceImpl(factory)
+    service = TaskServiceImpl(factory, make_scheduler())
 
     assert await service.get_batch(7) is None
     factory.batches.get_with_tasks.assert_awaited_once_with(7)
@@ -137,48 +159,46 @@ async def test_get_batch_returns_none_when_missing():
 @pytest.mark.asyncio
 async def test_cancel_batch_cancels_and_persists_only_unfinished_tasks():
     factory = FakeRepositoryFactory()
-    scheduler = Mock()
-    scheduler.remove.side_effect = BatchNotFoundError
+    scheduler = make_scheduler()
     finished = make_task(2, TaskStatus.SUCCEEDED)
     unfinished = make_task(3, TaskStatus.RUNNING)
     batch = make_batch(tasks=[finished, unfinished])
-    factory.batches.get_with_tasks.return_value = batch
     service = TaskServiceImpl(factory, scheduler)
+    scheduler.cancel_batch.return_value = batch
 
     result = await service.cancel_batch(7)
 
     assert result is batch
-    assert finished.status is TaskStatus.SUCCEEDED
-    assert unfinished.status is TaskStatus.CANCELLED
-    factory.tasks.update.assert_awaited_once_with(unfinished)
-    scheduler.remove.assert_called_once_with(7)
+    scheduler.cancel_batch.assert_awaited_once_with(7)
+    factory.tasks.update.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_delete_batch_cancels_then_deletes_and_forgets_cache():
+async def test_delete_batch_cancels_then_deletes_and_removes_scheduler_state():
     factory = FakeRepositoryFactory()
-    scheduler = Mock()
+    scheduler = make_scheduler()
     batch = make_batch()
+    scheduler.get_batch.return_value = batch
+    scheduler.cancel_batch.return_value = batch
+    scheduler.remove_batch.return_value = batch
     factory.batches.get_with_tasks.return_value = batch
     service = TaskServiceImpl(factory, scheduler)
-    service._remember_batch(batch)
 
     await service.delete_batch(7)
 
-    factory.tasks.update.assert_awaited_once_with(batch.tasks[0])
+    factory.tasks.update.assert_not_awaited()
     factory.batches.delete.assert_awaited_once_with(7)
-    scheduler.remove.assert_called_once_with(7)
-    assert 7 not in service._batches
-    assert batch.tasks[0].id not in service._tasks
+    scheduler.cancel_batch.assert_awaited_once_with(7)
+    scheduler.remove_batch.assert_awaited_once_with(7)
 
 
 @pytest.mark.asyncio
-async def test_restore_pending_batches_enqueues_only_unfinished_tasks():
+async def test_restore_pending_batches_requeues_interrupted_tasks():
     factory = FakeRepositoryFactory()
-    scheduler = Mock()
+    scheduler = make_scheduler()
     batch = make_batch(
         tasks=[
-            make_task(1, TaskStatus.SUBMITTED),
+            make_task(1, TaskStatus.RUNNING),
             make_task(2, TaskStatus.SUCCEEDED),
         ]
     )
@@ -188,9 +208,46 @@ async def test_restore_pending_batches_enqueues_only_unfinished_tasks():
 
     await service.restore_pending_batches()
 
-    scheduled_batch = scheduler.append.call_args.args[0]
-    assert scheduled_batch.id == batch.id
-    assert scheduled_batch.tasks == [batch.tasks[0]]
+    assert batch.tasks[0].status is TaskStatus.REQUEUED
+    scheduler.register_batch.assert_awaited_once_with(batch)
+    scheduler.notify_task_changed.assert_awaited_once_with(batch.tasks[0])
+
+
+@pytest.mark.asyncio
+async def test_persistence_consumer_commits_event_before_acknowledging_it():
+    factory = FakeRepositoryFactory()
+    scheduler = make_scheduler()
+    service = TaskServiceImpl(factory, scheduler)
+    task = make_task()
+
+    await service.start()
+    acknowledgement = asyncio.get_running_loop().create_future()
+    await scheduler.persistence_queue.put(
+        TaskPersistenceEvent(task=task, acknowledgement=acknowledgement)
+    )
+
+    await asyncio.wait_for(acknowledgement, timeout=0.2)
+    factory.tasks.update.assert_awaited_once_with(task)
+    await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_persistence_consumer_retries_transient_repository_failure():
+    factory = FakeRepositoryFactory()
+    scheduler = make_scheduler()
+    service = TaskServiceImpl(factory, scheduler, persistence_retries=2)
+    task = make_task()
+    factory.tasks.update.side_effect = [RuntimeError("temporary"), task]
+
+    await service.start()
+    acknowledgement = asyncio.get_running_loop().create_future()
+    await scheduler.persistence_queue.put(
+        TaskPersistenceEvent(task=task, acknowledgement=acknowledgement)
+    )
+
+    await asyncio.wait_for(acknowledgement, timeout=0.5)
+    assert factory.tasks.update.await_count == 2
+    await service.stop()
 
 
 @pytest.mark.asyncio

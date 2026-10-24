@@ -35,6 +35,14 @@ class LoadBalancer(ABC):
         """Wait for and return an available worker supporting a language."""
 
     @abstractmethod
+    async def acquire_worker(self, language: str) -> Worker:
+        """Wait for an available worker and atomically reserve one capacity slot."""
+
+    @abstractmethod
+    async def release_worker(self, worker_id: UUID) -> None:
+        """Release one reserved capacity slot and wake waiting schedulers."""
+
+    @abstractmethod
     async def get_registered_worker(self, worker_id: UUID) -> Worker | None:
         """Return the active worker by ID, including workers currently at capacity."""
 
@@ -143,6 +151,12 @@ class RoundRobinLoadBalancer(LoadBalancer):
             return self.workers.get(worker_id)
 
     async def get_worker(self, language: str) -> Worker:
+        return await self._wait_for_worker(language, reserve=False)
+
+    async def acquire_worker(self, language: str) -> Worker:
+        return await self._wait_for_worker(language, reserve=True)
+
+    async def _wait_for_worker(self, language: str, reserve: bool) -> Worker:
         while True:
             async with self._lock:
                 language_queue = self.language_deques[language]
@@ -163,6 +177,20 @@ class RoundRobinLoadBalancer(LoadBalancer):
                         self.full_worker_id_set.add(worker_id)
                         continue
 
+                    if reserve:
+                        worker.current_workload += 1
+                        still_available = worker.is_available()
+                        if not still_available:
+                            for worker_language in worker.languages_supported:
+                                try:
+                                    self.language_deques[worker_language].remove(
+                                        worker_id
+                                    )
+                                except ValueError:
+                                    pass
+                            self.full_worker_id_set.add(worker_id)
+                        else:
+                            worker.is_available()
                     language_queue.rotate(-1)
                     return worker
 
@@ -170,6 +198,24 @@ class RoundRobinLoadBalancer(LoadBalancer):
                 event.clear()
 
             await event.wait()
+
+    async def release_worker(self, worker_id: UUID) -> None:
+        async with self._lock:
+            worker = self.workers.get(worker_id)
+            if worker is None:
+                return
+
+            worker.current_workload = max(0, worker.current_workload - 1)
+            if not worker.is_available():
+                return
+
+            self.full_worker_id_set.discard(worker_id)
+            for language in worker.languages_supported:
+                queue = self.language_deques[language]
+                if worker_id not in queue:
+                    queue.append(worker_id)
+                self.to_be_removed_worker_id_sets[language].discard(worker_id)
+                self._worker_available_events[language].set()
 
     async def mark_worker_as_available(self, worker_id: UUID) -> None:
         async with self._lock:
