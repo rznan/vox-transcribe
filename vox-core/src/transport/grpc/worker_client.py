@@ -24,11 +24,6 @@ logger = logging.getLogger(__name__)
 # Tamanho máximo de cada bloco de áudio enviado pelo stream: 1 MiB.
 CHUNK_SIZE = 1024 * 1024
 
-#TODO: mover ao .env
-# Timeout das chamadas gRPC, em segundos.
-PROCESSING_REQUEST_TIMEOUT = 5.0
-TASK_EXECUTION_TIMEOUT = 1800.0
-
 STATUS_PROTO_TO_DOMAIN_ATTEMPT = {
     cw_pb2.ATTEMPT_STATUS_PENDING: TaskAttemptStatus.PENDING,
     cw_pb2.ATTEMPT_STATUS_RUNNING: TaskAttemptStatus.RUNNING,
@@ -41,6 +36,16 @@ STATUS_PROTO_TO_DOMAIN_ATTEMPT = {
 
 class GrpcWorkerClient(WorkerClient):
     """Cliente gRPC do Master para comunicação com os Workers."""
+
+    def __init__(
+        self,
+        processing_request_timeout: float = 5.0,
+        task_execution_timeout: float = 1800.0,
+    ) -> None:
+        if processing_request_timeout <= 0 or task_execution_timeout <= 0:
+            raise ValueError("Os timeouts do worker client devem ser positivos.")
+        self.processing_request_timeout = processing_request_timeout
+        self.task_execution_timeout = task_execution_timeout
 
     @staticmethod
     def _get_target(worker: Worker) -> str:
@@ -76,7 +81,7 @@ class GrpcWorkerClient(WorkerClient):
                 response: cw_pb2.ProcessRequestResponseProto = (
                     await stub.RequestProcessing(
                         request,
-                        timeout=PROCESSING_REQUEST_TIMEOUT,
+                        timeout=self.processing_request_timeout,
                     )
                 )
 
@@ -137,7 +142,7 @@ class GrpcWorkerClient(WorkerClient):
                 response: cw_pb2.TaskResultsProto = (
                     await stub.ExecuteTask(
                         _generate_audio_chunks(),
-                        timeout=TASK_EXECUTION_TIMEOUT,
+                        timeout=self.task_execution_timeout,
                     )
                 )
 
