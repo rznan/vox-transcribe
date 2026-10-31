@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-import core_worker_internal_communication_pb2 as core__worker__internal__communication__pb2
+from . import core_worker_internal_communication_pb2 as core__worker__internal__communication__pb2
 
 GRPC_GENERATED_VERSION = '1.83.0'
 GRPC_VERSION = grpc.__version__
