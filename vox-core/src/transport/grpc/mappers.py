@@ -20,6 +20,7 @@ from src.transport.grpc.generated import (
     core_worker_internal_communication_pb2 as cw_pb2,
 )
 from src.transport.grpc.generated import task_service_pb2 as task_pb2
+from src.transport.grpc.generated import worker_admin_pb2 as wa_pb2
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,35 @@ def list_batches_domain_to_proto(
 # =============================
 #             WORKER
 # =============================
+
+WORKER_ADMIN_RUNTIME_DOMAIN_TO_PROTO = {
+    WorkerRuntime.CPU: wa_pb2.WORKER_RUNTIME_CPU,
+    WorkerRuntime.GPU: wa_pb2.WORKER_RUNTIME_GPU,
+}
+WORKER_ADMIN_STATUS_DOMAIN_TO_PROTO = {
+    WorkerStatus.IDLE: wa_pb2.WORKER_STATUS_IDLE,
+    WorkerStatus.BUSY: wa_pb2.WORKER_STATUS_BUSY,
+    WorkerStatus.FULL: wa_pb2.WORKER_STATUS_FULL,
+    WorkerStatus.OFFLINE: wa_pb2.WORKER_STATUS_OFFLINE,
+}
+
+
+def worker_domain_to_admin_proto(worker: Worker) -> wa_pb2.WorkerProto:
+    proto = wa_pb2.WorkerProto(
+        id=str(worker.id), name=worker.name, ip=worker.ip, port=worker.port,
+        runtime=WORKER_ADMIN_RUNTIME_DOMAIN_TO_PROTO.get(worker.runtime, wa_pb2.WORKER_RUNTIME_UNSPECIFIED),
+        status=WORKER_ADMIN_STATUS_DOMAIN_TO_PROTO.get(worker.status, wa_pb2.WORKER_STATUS_UNSPECIFIED),
+        simultaneous_capacity=worker.simultaneous_capacity,
+        current_workload=worker.current_workload,
+        languages_supported=worker.languages_supported,
+    )
+    if worker.heartbeat is not None:
+        proto.heartbeat.FromDatetime(worker.heartbeat)
+    return proto
+
+
+def workers_domain_to_admin_proto(workers: list[Worker]) -> wa_pb2.ListWorkersResponseProto:
+    return wa_pb2.ListWorkersResponseProto(workers=[worker_domain_to_admin_proto(w) for w in workers])
 
 
 def worker_entry_request_to_domain(request: cw_pb2.WorkerEntryRequestProto) -> Worker:

@@ -33,6 +33,11 @@ class WorkerService(ABC):
         "Registra o desligamento o worker"
         pass
 
+    @abstractmethod
+    async def list_workers(self, limit: int = 100, offset: int = 0) -> List[Worker]:
+        """Lista workers persistidos, incluindo os que estão offline."""
+        pass
+
 
 class TaskService(ABC):
     @abstractmethod

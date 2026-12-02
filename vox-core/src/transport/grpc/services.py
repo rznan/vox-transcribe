@@ -17,6 +17,8 @@ from src.transport.grpc.generated import (
 )
 from src.transport.grpc.generated import task_service_pb2 as task_pb2
 from src.transport.grpc.generated import task_service_pb2_grpc as task_pb2_grpc
+from src.transport.grpc.generated import worker_admin_pb2 as wa_pb2
+from src.transport.grpc.generated import worker_admin_pb2_grpc as wa_pb2_grpc
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +116,36 @@ class MasterNodeServiceImpl(cw_pb2_grpc.MasterNodeServiceServicer):
 
         result = await self.worker_service.shutdown_worker(worker_id)
         return grpc_mappers.shutdown_response_to_proto(result)
+
+
+class WorkerAdminServiceImpl(wa_pb2_grpc.WorkerAdminServiceServicer):
+    """Web-facing worker listing and eviction endpoints."""
+
+    def __init__(self, worker_service: WorkerService) -> None:
+        self.worker_service = worker_service
+
+    @handle_grpc_errors("listar os workers")
+    async def ListWorkers(
+        self, request: wa_pb2.ListWorkersRequestProto, context: grpc.aio.ServicerContext
+    ) -> wa_pb2.ListWorkersResponseProto:
+        workers = await self.worker_service.list_workers(
+            limit=request.limit or 100, offset=request.offset
+        )
+        return grpc_mappers.workers_domain_to_admin_proto(workers)
+
+    @handle_grpc_errors("desconectar o worker")
+    async def DisconnectWorker(
+        self,
+        request: wa_pb2.DisconnectWorkerRequestProto,
+        context: grpc.aio.ServicerContext,
+    ) -> wa_pb2.DisconnectWorkerResponseProto:
+        try:
+            worker_id = uuid.UUID(request.worker_id)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("worker_id is not a valid UUID") from exc
+        if not await self.worker_service.shutdown_worker(worker_id):
+            raise LookupError(f"Worker {worker_id} não encontrado.")
+        return wa_pb2.DisconnectWorkerResponseProto(success=True)
 
 
 class TaskGrpcServiceImpl(task_pb2_grpc.TaskGrpcServiceServicer):

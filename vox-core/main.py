@@ -20,8 +20,9 @@ from src.transport.grpc.generated import (
     core_worker_internal_communication_pb2_grpc as worker_pb2_grpc,
 )
 from src.transport.grpc.generated import task_service_pb2_grpc
-from src.transport.grpc.services import MasterNodeServiceImpl, TaskGrpcServiceImpl
+from src.transport.grpc.services import MasterNodeServiceImpl, TaskGrpcServiceImpl, WorkerAdminServiceImpl
 from src.transport.grpc.worker_client import GrpcWorkerClient
+from src.transport.grpc.generated import worker_admin_pb2_grpc
 
 
 @dataclass(slots=True)
@@ -113,6 +114,11 @@ def _create_grpc_server(
     task_service_pb2_grpc.add_TaskGrpcServiceServicer_to_server(
         TaskGrpcServiceImpl(task_service),
         grpc_server,
+    )
+
+    worker_admin_pb2_grpc.add_WorkerAdminServiceServicer_to_server(
+        WorkerAdminServiceImpl(worker_service),
+        grpc_server
     )
 
     bind_address = os.getenv("CORE_GRPC_ADDRESS", "0.0.0.0:50051")

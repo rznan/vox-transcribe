@@ -101,6 +101,11 @@ class WorkerServiceImpl(WorkerService):
 
         return True
 
+    async def list_workers(self, limit: int = 100, offset: int = 0) -> list[Worker]:
+        """List persisted workers, including disconnected workers."""
+        async with self.repository_factory() as repositories:
+            return await repositories.workers.list_all(limit=limit, offset=offset)
+
     async def _find_worker(self, worker_id: UUID) -> Worker | None:
         """Find a worker in memory or retrieve it from persistence."""
         worker = await self.load_balancer.get_registered_worker(worker_id)

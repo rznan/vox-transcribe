@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package worker_admin;
+
+import "google/protobuf/timestamp.proto";
+
+enum WorkerRuntimeProto {
+  WORKER_RUNTIME_UNSPECIFIED = 0;
+  WORKER_RUNTIME_CPU = 1;
+  WORKER_RUNTIME_GPU = 2;
+}
+
+enum WorkerStatusProto {
+  WORKER_STATUS_UNSPECIFIED = 0;
+  WORKER_STATUS_IDLE = 1;
+  WORKER_STATUS_BUSY = 2;
+  WORKER_STATUS_FULL = 3;
+  WORKER_STATUS_OFFLINE = 4;
+}
+
+message WorkerProto {
+  string id = 1;
+  string name = 2;
+  string ip = 3;
+  int32 port = 4;
+  WorkerRuntimeProto runtime = 5;
+  WorkerStatusProto status = 6;
+  google.protobuf.Timestamp heartbeat = 7;
+  int32 simultaneous_capacity = 8;
+  int32 current_workload = 9;
+  repeated string languages_supported = 10;
+}
+
+message ListWorkersRequestProto {
+  int32 limit = 1;
+  int32 offset = 2;
+}
+
+message ListWorkersResponseProto {
+  repeated WorkerProto workers = 1;
+}
+
+message DisconnectWorkerRequestProto {
+  string worker_id = 1;
+}
+
+message DisconnectWorkerResponseProto {
+  bool success = 1;
+}
+
+service WorkerAdminService {
+  rpc ListWorkers(ListWorkersRequestProto) returns (ListWorkersResponseProto);
+  rpc DisconnectWorker(DisconnectWorkerRequestProto) returns (DisconnectWorkerResponseProto);
+}
