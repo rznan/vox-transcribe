@@ -1,11 +1,17 @@
 <script lang="ts">
     import { Badge, Button } from "@sveltestrap/sveltestrap";
-    import { mockClient, saveDownload } from "#lib/client.ts";
-    import { reconcileById, reconcileBatchTasks } from "#lib/reconcile.ts";
+    import { voxClient, saveDownload } from "#lib/client.ts";
     import {
-        batchStatus,
-        type Batch,
-        type Task,
+        reconcileById,
+        reconcileBatchInPlace,
+        reconcileTaskInPlace,
+    } from "#lib/reconcile.ts";
+    import {
+        batchProgress,
+        batchProgressLabel,
+        type BatchFull,
+        type TaskFull,
+        type TaskLite,
         type View,
         type Worker,
     } from "#lib/types.ts";
@@ -19,11 +25,12 @@
 
     let view: View = $state("home");
     let workers: Worker[] = $state([]);
-    let batches: Batch[] = $state([]);
+    let batches: BatchFull[] = $state([]);
     let selectedBatchId: number | null = $state(null);
     let selectedTaskId: number | null = $state(null);
-    let selectedTask: Task | null = $state(null);
+    let selectedTask: TaskFull | null = $state(null);
     let loading = $state(false);
+    let loadingTask = $state(false);
     let submitting = $state(false);
     let error: string | null = $state(null);
     let language = $state("en");
@@ -56,7 +63,7 @@
         loading = true;
         error = null;
         try {
-            reconcileById(workers, await mockClient.listWorkers());
+            reconcileById(workers, await voxClient.listWorkers());
         } catch (cause) {
             error =
                 cause instanceof Error
@@ -71,11 +78,8 @@
         loading = true;
         error = null;
         try {
-            const snapshots = await mockClient.listBatches();
-            reconcileById(batches, snapshots, (existing, snapshot) => {
-                existing.createdAt = snapshot.createdAt;
-                reconcileBatchTasks(existing.tasks, snapshot.tasks);
-            });
+            const snapshots = await voxClient.listBatches();
+            reconcileById(batches, snapshots, reconcileBatchInPlace);
             if (
                 selectedBatchId !== null &&
                 !batches.some((batch) => batch.id === selectedBatchId)
@@ -84,13 +88,23 @@
                 selectedTaskId = null;
                 selectedTask = null;
             } else if (selectedTaskId !== null && selectedBatch) {
-                const refreshed = selectedBatch.tasks.find(
+                const selectedTaskStillExists = selectedBatch.tasks.some(
                     (task) => task.id === selectedTaskId,
                 );
-                if (refreshed) selectedTask = refreshed;
-                else {
+                if (!selectedTaskStillExists) {
                     selectedTaskId = null;
                     selectedTask = null;
+                } else {
+                    const selectedTaskIdSnapshot = selectedTaskId;
+                    const taskSnapshot = await voxClient.getTask(
+                        selectedTaskIdSnapshot,
+                    );
+                    if (selectedTaskId === taskSnapshot.id) {
+                        selectedTask = reconcileTaskInPlace(
+                            selectedTask,
+                            taskSnapshot,
+                        );
+                    }
                 }
             }
         } catch (cause) {
@@ -103,29 +117,76 @@
         }
     }
 
-    function openBatch(batch: Batch) {
+    function openBatch(batch: BatchFull) {
         selectedBatchId = batch.id;
         selectedTaskId = null;
         selectedTask = null;
     }
 
-    async function openTask(task: Task) {
+    async function openTask(task: TaskLite) {
         selectedTaskId = task.id;
+        selectedTask = null;
+        loadingTask = true;
         try {
-            const snapshot = await mockClient.getTask(task.id);
-            Object.assign(task, snapshot);
-            selectedTask = task;
+            const snapshot = await voxClient.getTask(task.id);
+            if (selectedTaskId === task.id) {
+                selectedTask = reconcileTaskInPlace(selectedTask, snapshot);
+            }
         } catch (cause) {
             error =
                 cause instanceof Error
                     ? cause.message
                     : "Could not load task details.";
+        } finally {
+            if (selectedTaskId === task.id) loadingTask = false;
+        }
+    }
+
+    async function cancelSelectedBatch() {
+        if (selectedBatchId === null) return;
+        const batchId = selectedBatchId;
+        if (!window.confirm(`Cancel batch #${batchId}?`)) return;
+        try {
+            const updated = await voxClient.cancelBatch(batchId);
+            const existing = batches.find((batch) => batch.id === updated.id);
+            if (existing) Object.assign(existing, updated);
+            if (selectedBatchId === batchId) {
+                selectedTaskId = null;
+                selectedTask = null;
+            }
+            await refreshBatches();
+        } catch (cause) {
+            error =
+                cause instanceof Error
+                    ? cause.message
+                    : "Could not cancel batch.";
+        }
+    }
+
+    async function deleteSelectedBatch() {
+        if (selectedBatchId === null) return;
+        const batchId = selectedBatchId;
+        if (!window.confirm(`Delete batch #${batchId}? This cannot be undone.`))
+            return;
+        try {
+            await voxClient.deleteBatch(batchId);
+            if (selectedBatchId === batchId) {
+                selectedBatchId = null;
+                selectedTaskId = null;
+                selectedTask = null;
+            }
+            await refreshBatches();
+        } catch (cause) {
+            error =
+                cause instanceof Error
+                    ? cause.message
+                    : "Could not delete batch.";
         }
     }
 
     async function downloadTask(taskId: number) {
         try {
-            saveDownload(await mockClient.downloadTask(taskId));
+            saveDownload(await voxClient.downloadTask(taskId));
         } catch (cause) {
             error = cause instanceof Error ? cause.message : "Download failed.";
         }
@@ -133,7 +194,7 @@
 
     async function downloadAll(batchId: number) {
         try {
-            saveDownload(await mockClient.downloadBatch(batchId));
+            saveDownload(await voxClient.downloadBatch(batchId));
         } catch (cause) {
             error = cause instanceof Error ? cause.message : "Download failed.";
         }
@@ -144,7 +205,7 @@
         submitting = true;
         error = null;
         try {
-            const result = await mockClient.submitBatch({ language, files });
+            const result = await voxClient.submitBatch({ language, files });
             files = [];
             if (fileInput) fileInput.value = "";
             notice = `Batch #${result.batchId} was added to the queue.`;
@@ -168,11 +229,12 @@
     }
 
     function statusColor(status: string): string {
-        if (["SUCCEEDED", "Completed", "IDLE"].includes(status))
+        if (["SUCCEEDED", "SUCCESS", "Completed", "IDLE"].includes(status))
             return "success";
         if (["RUNNING", "Processing", "BUSY"].includes(status))
             return "primary";
-        if (["FAILED", "OFFLINE"].includes(status)) return "danger";
+        if (["FAILED", "TIMED_OUT", "OFFLINE"].includes(status))
+            return "danger";
         if (["CANCELLED", "Cancelled"].includes(status)) return "secondary";
         if (status === "FULL") return "warning";
         return "info";
@@ -437,20 +499,38 @@
                                 >
                                     <span class="fw-bold"
                                         >Batch #{batch.id}</span
-                                    ><Badge
-                                        color={statusColor(batchStatus(batch))}
-                                        pill>{batchStatus(batch)}</Badge
+                                    >
+                                    <Badge
+                                        color={batch.totalJobsNumber === 0
+                                            ? "secondary"
+                                            : batch.completedJobsNumber >=
+                                                batch.totalJobsNumber
+                                              ? "success"
+                                              : "primary"}
+                                        pill>{batchProgressLabel(batch)}</Badge
                                     >
                                 </div>
                                 <div class="small text-secondary">
-                                    {batch.tasks.length} tasks · {formatDate(
+                                    {batch.totalJobsNumber} tasks · {formatDate(
                                         batch.createdAt,
                                     )}
                                 </div>
                                 <div class="small text-secondary mt-1">
-                                    {batch.tasks.filter(
-                                        (task) => task.status === "SUCCEEDED",
-                                    ).length} completed
+                                    {batch.completedJobsNumber} / {batch.totalJobsNumber}
+                                    complete
+                                </div>
+                                <div
+                                    class="progress mt-2"
+                                    role="progressbar"
+                                    aria-label="Batch progress"
+                                    aria-valuenow={batchProgress(batch)}
+                                    aria-valuemin="0"
+                                    aria-valuemax="100"
+                                >
+                                    <div
+                                        class="progress-bar"
+                                        style={`width: ${batchProgress(batch)}%`}
+                                    ></div>
                                 </div>
                             </button>
                         {:else}<div class="p-4 small text-secondary">
@@ -458,7 +538,9 @@
                             </div>{/each}
                     </aside>
                     <section class="col-md-8 col-lg-9 detail-pane">
-                        {#if selectedTask}
+                        {#if loadingTask}
+                            <div class="empty-state">Loading task details…</div>
+                        {:else if selectedTask}
                             <div class="mb-4">
                                 <button
                                     class="btn btn-link px-0 text-decoration-none"
@@ -536,6 +618,72 @@
                                             "{}"}</code
                                     ></pre>
                             </div>
+                            <div class="surface p-4 mt-3">
+                                <h3 class="h6 fw-bold">Attempts</h3>
+                                <div class="table-responsive">
+                                    <table
+                                        class="table table-hover align-middle mb-0"
+                                    >
+                                        <thead
+                                            ><tr
+                                                ><th>Attempt</th><th>Worker</th
+                                                ><th>Status</th><th>Started</th
+                                                ><th>Finished</th><th>Logs</th
+                                                ></tr
+                                            ></thead
+                                        >
+                                        <tbody>
+                                            {#each selectedTask.attempts as attempt (attempt.id)}
+                                                <tr>
+                                                    <td>#{attempt.id}</td>
+                                                    <td
+                                                        class="font-monospace small"
+                                                        >{attempt.workerId ||
+                                                            "—"}</td
+                                                    >
+                                                    <td
+                                                        ><Badge
+                                                            color={statusColor(
+                                                                attempt.status,
+                                                            )}
+                                                            pill
+                                                            >{prettyStatus(
+                                                                attempt.status,
+                                                            )}</Badge
+                                                        ></td
+                                                    >
+                                                    <td class="small"
+                                                        >{attempt.startedAt
+                                                            ? formatDate(
+                                                                  attempt.startedAt,
+                                                              )
+                                                            : "—"}</td
+                                                    >
+                                                    <td class="small"
+                                                        >{attempt.finishedAt
+                                                            ? formatDate(
+                                                                  attempt.finishedAt,
+                                                              )
+                                                            : "—"}</td
+                                                    >
+                                                    <td class="small"
+                                                        >{attempt.logs ||
+                                                            "—"}</td
+                                                    >
+                                                </tr>
+                                            {:else}
+                                                <tr
+                                                    ><td
+                                                        colspan="6"
+                                                        class="text-center text-secondary py-4"
+                                                        >No attempts recorded.</td
+                                                    ></tr
+                                                >
+                                            {/each}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
                         {:else if selectedBatch}
                             <div
                                 class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4"
@@ -550,16 +698,31 @@
                                     <div class="small text-secondary">
                                         Created {formatDate(
                                             selectedBatch.createdAt,
-                                        )} · {selectedBatch.tasks.length} tasks
+                                        )} · {selectedBatch.totalJobsNumber} tasks
+                                        · {selectedBatch.completedJobsNumber} complete
                                     </div>
                                 </div>
-                                <Button
-                                    color="primary"
-                                    outline
-                                    onclick={() =>
-                                        downloadAll(selectedBatch!.id)}
-                                    >↓ Download all (.md)</Button
-                                >
+                                <div class="d-flex flex-wrap gap-2">
+                                    <Button
+                                        color="primary"
+                                        outline
+                                        onclick={() =>
+                                            downloadAll(selectedBatch!.id)}
+                                        >↓ Download all (.md)</Button
+                                    >
+                                    <Button
+                                        color="warning"
+                                        outline
+                                        onclick={cancelSelectedBatch}
+                                        >Cancel batch</Button
+                                    >
+                                    <Button
+                                        color="danger"
+                                        outline
+                                        onclick={deleteSelectedBatch}
+                                        >Delete batch</Button
+                                    >
+                                </div>
                             </div>
                             <div class="table-responsive">
                                 <table class="table table-hover align-middle">

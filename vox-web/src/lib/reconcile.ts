@@ -1,3 +1,5 @@
+import type { BatchFull, TaskFull } from "./types";
+
 /**
  * Reconcile a server snapshot into the existing keyed objects. Entity and array
  * identity stays stable for IDs that remain present; keyed Svelte each blocks
@@ -24,4 +26,26 @@ export function reconcileBatchTasks<T extends { id: number }>(
   snapshot: T[],
 ): T[] {
   return reconcileById(existing, snapshot);
+}
+export function reconcileBatchInPlace(
+  existing: BatchFull | null,
+  snapshot: BatchFull,
+): BatchFull {
+  if (!existing || existing.id !== snapshot.id) return snapshot;
+  existing.createdAt = snapshot.createdAt;
+  existing.totalJobsNumber = snapshot.totalJobsNumber;
+  existing.completedJobsNumber = snapshot.completedJobsNumber;
+  reconcileBatchTasks(existing.tasks, snapshot.tasks);
+  return existing;
+}
+
+export function reconcileTaskInPlace(
+  existing: TaskFull | null,
+  snapshot: TaskFull,
+): TaskFull {
+  if (!existing || existing.id !== snapshot.id) return snapshot;
+  const attempts = existing.attempts;
+  Object.assign(existing, snapshot);
+  existing.attempts = reconcileById(attempts, snapshot.attempts);
+  return existing;
 }
