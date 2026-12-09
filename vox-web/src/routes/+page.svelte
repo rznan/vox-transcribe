@@ -123,6 +123,22 @@
         selectedTask = null;
     }
 
+    function closeBatchDetails() {
+        selectedBatchId = null;
+        selectedTaskId = null;
+        selectedTask = null;
+    }
+
+    function handleWindowKeydown(event: KeyboardEvent) {
+        if (
+            event.key === "Escape" &&
+            view === "batches" &&
+            selectedBatchId !== null
+        ) {
+            closeBatchDetails();
+        }
+    }
+
     async function openTask(task: TaskLite) {
         selectedTaskId = task.id;
         selectedTask = null;
@@ -268,6 +284,8 @@
     <meta name="description" content="Local batch transcription workspace" />
 </svelte:head>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="app-shell">
     <header class="topbar">
         <nav
@@ -300,7 +318,7 @@
         </nav>
     </header>
 
-    <main class="page-wrap">
+    <main class="page-wrap" class:batch-page={view === "batches"}>
         {#if error}
             <div
                 class="alert alert-danger d-flex justify-content-between align-items-center"
@@ -537,7 +555,22 @@
                                 No batches. Create one to get started.
                             </div>{/each}
                     </aside>
-                    <section class="col-md-8 col-lg-9 detail-pane">
+                    <section
+                        class="col-md-8 col-lg-9 detail-pane"
+                        class:mobile-open={selectedBatchId !== null}
+                        aria-label="Batch details"
+                    >
+                        <div class="mobile-detail-header">
+                            <button
+                                class="btn btn-link px-0 text-decoration-none"
+                                onclick={closeBatchDetails}
+                            >← Batch list</button>
+                            <button
+                                class="btn-close"
+                                aria-label="Close batch details"
+                                onclick={closeBatchDetails}
+                            ></button>
+                        </div>
                         {#if loadingTask}
                             <div class="empty-state">Loading task details…</div>
                         {:else if selectedTask}
